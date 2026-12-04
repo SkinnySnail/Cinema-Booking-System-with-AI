@@ -92,10 +92,10 @@ jobs:
         with:
           context: ./ai-service
           file: ./ai-service/Dockerfile
-        push: true
-        tags: ${{ steps.meta.outputs.ai }}
-        cache-from: type=gha
-        cache-to: type=gha,mode=max
+          push: true
+          tags: ${{ steps.meta.outputs.ai }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
   # ---------------------------------------------------------------------
   # 2. Deploy lên server qua SSH (cần approve thủ công)

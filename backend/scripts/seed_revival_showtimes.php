@@ -124,7 +124,13 @@ try {
                     continue;
                 }
                 [$movie, $startText, $endText] = $selected;
-                $plan[] = [(int)$movie['id'], (int)$hall['id'], $startText, $endText, $basePrice];
+                $hallPrice = match ($hall['name']) {
+                    'IMAX' => 150000.0,
+                    '4DX' => 130000.0,
+                    'Phòng 2' => 95000.0,
+                    default => $basePrice,
+                };
+                $plan[] = [(int)$movie['id'], (int)$hall['id'], $startText, $endText, $hallPrice];
                 $occupied[$hall['id']][] = [$startText, $endText];
                 $daily[$key] = ['total' => $stats['total'] + 1,
                     'vietnamese' => $stats['vietnamese'] + ($movie['origin'] === 'Vietnam' ? 1 : 0)];
