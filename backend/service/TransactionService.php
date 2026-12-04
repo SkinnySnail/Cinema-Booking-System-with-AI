@@ -47,21 +47,15 @@ class TransactionService
 
     public function processGatewayVerification($gateway, $data)
     {
-        if ($gateway !== 'Momo' && $gateway !== 'VNPay') {
+        if ($gateway !== 'VNPay') {
             throw new Exception('Unsupported gateway for verification', 400);
         }
 
-        if ($gateway === 'Momo' && !PaymentService::verifyMomoPayment($data)) {
-            error_log('MoMo verify failed. Keys=' . implode(',', array_keys((array)$data)) . ' orderId=' . (string)($data['orderId'] ?? ''));
-            throw new Exception('MoMo signature verification failed', 400);
-        }
-
-        if ($gateway === 'VNPay' && !PaymentService::verifyVNPayPayment($data)) {
+        if (!PaymentService::verifyVNPayPayment($data)) {
             throw new Exception('VNPay signature verification failed', 400);
         }
 
         $transactionCode = $data['transaction_code']
-            ?? $data['orderId']
             ?? $data['vnp_TxnRef']
             ?? null;
 
@@ -74,7 +68,26 @@ class TransactionService
             throw new Exception('Transaction not found', 404);
         }
 
-        $status = $data['status'] ?? $data['resultCode'] ?? $data['vnp_ResponseCode'] ?? null;
+        // Idempotent: cổng thanh toán gọi cả return URL lẫn IPN cho cùng một giao dịch.
+        // Chỉ xử lý giao dịch đang Pending để không xác nhận/hủy đơn hai lần (cộng điểm, hoàn tồn kho...).
+        if (($transaction['status'] ?? '') !== 'Pending') {
+            return [
+                'transaction_code' => $transaction['transaction_code'],
+                'booking_id' => (int) $transaction['booking_id'],
+                'status' => $transaction['status'],
+                'gateway' => $gateway,
+                'already_processed' => true,
+            ];
+        }
+
+        // Số tiền cổng báo về phải khớp giao dịch (VNPay: VND × 100).
+        $expectedAmount = (int) round((float) ($transaction['amount'] ?? 0));
+        $reportedAmount = isset($data['vnp_Amount']) ? (int) $data['vnp_Amount'] / 100 : null;
+        if ($reportedAmount !== null && (int) round($reportedAmount) !== $expectedAmount) {
+            throw new Exception('Payment amount does not match the transaction', 400);
+        }
+
+        $status = $data['status'] ?? $data['vnp_ResponseCode'] ?? null;
         $isSuccess = $this->isSuccessStatus($gateway, $status);
         $newStatus = $isSuccess ? 'Success' : 'Failed';
 
@@ -105,6 +118,38 @@ class TransactionService
             'status' => $newStatus,
             'gateway' => $gateway,
         ];
+    }
+
+    /**
+     * Xử lý IPN của VNPay và trả mã phản hồi theo đặc tả VNPay:
+     * 00 thành công, 01 không tìm thấy đơn, 02 đơn đã được xác nhận, 04 sai số tiền,
+     * 97 sai chữ ký, 99 lỗi khác.
+     * @return array{RspCode: string, Message: string}
+     */
+    public function processVNPayIpn(array $data)
+    {
+        if (!PaymentService::verifyVNPayPayment($data)) {
+            return ['RspCode' => '97', 'Message' => 'Invalid signature'];
+        }
+
+        $transactionCode = $data['vnp_TxnRef'] ?? '';
+        $transaction = $transactionCode !== '' ? $this->transactionModel->getByTransactionCode($transactionCode) : null;
+        if (!$transaction) {
+            return ['RspCode' => '01', 'Message' => 'Order not found'];
+        }
+
+        // vnp_Amount = số tiền × 100 (đơn vị nhỏ nhất)
+        $expected = (int) round(((float) ($transaction['amount'] ?? 0)) * 100);
+        if ((int) ($data['vnp_Amount'] ?? -1) !== $expected) {
+            return ['RspCode' => '04', 'Message' => 'Invalid amount'];
+        }
+
+        if (($transaction['status'] ?? '') !== 'Pending') {
+            return ['RspCode' => '02', 'Message' => 'Order already confirmed'];
+        }
+
+        $this->processGatewayVerification('VNPay', $data);
+        return ['RspCode' => '00', 'Message' => 'Confirm Success'];
     }
 
     /**
@@ -169,8 +214,10 @@ class TransactionService
             // receives a new vnp_TxnRef and doesn't reject it as a duplicate.
             $prefix = strtoupper(preg_replace('/\s+/', '', $gateway));
             $newCode = $prefix . '-' . date('ymdHis') . '-' . substr(uniqid(), -6);
-            $this->transactionModel->updateTransactionCode($transaction['transaction_code'], $newCode);
+            // Cập nhật cả cổng và số tiền: đơn có thể đã đổi ghế/voucher hoặc đổi cổng thanh toán.
+            $this->transactionModel->renewPending($transaction['transaction_code'], $newCode, $gateway, $amount);
             $transaction['transaction_code'] = $newCode;
+            $transaction['amount'] = $amount;
         }
 
         $payload = $this->buildPaymentPayload(
@@ -180,29 +227,6 @@ class TransactionService
             $amount,
             $options
         );
-
-        if ($gateway === 'Momo') {
-            $momoPayment = PaymentService::createMoMoPayment(
-                $payload['amount'],
-                $payload['orderId'],
-                $payload['orderInfo'],
-                $payload['returnUrl'],
-                $payload['notifyUrl']
-            );
-
-            // Refresh transaction details (include updated fields)
-            $transaction = $this->transactionModel->getByBooking((int) $booking['id']);
-
-            $response = ['transaction' => $transaction];
-            if (!empty($momoPayment['pay_url'])) {
-                $response['pay_url'] = $momoPayment['pay_url'];
-            }
-            if (!empty($momoPayment['qr_code_url'])) {
-                $response['qr_code_url'] = $momoPayment['qr_code_url'];
-            }
-
-            return $response;
-        }
 
         if ($gateway === 'VNPay' || $gateway === 'Visa') {
             $bankCode = ($gateway === 'Visa') ? 'VNBANK' : '';
@@ -232,7 +256,7 @@ class TransactionService
      * Thanh toán tiền mặt tại quầy.
      *
      * Không cần cổng thanh toán online nên hoạt động ổn định ngay cả khi
-     * VNPay/MoMo sandbox bị lỗi (TmnCode bị vô hiệu hoá, mạng chặn, ...).
+     * VNPay sandbox bị lỗi (TmnCode bị vô hiệu hoá, mạng chặn, ...).
      * Giao dịch được ghi nhận thành công ngay và booking được confirm luôn:
      * vé -> SOLD, voucher -> USED, cộng điểm thành viên.
      */
@@ -308,11 +332,6 @@ class TransactionService
 
     private function isSuccessStatus($gateway, $status)
     {
-        if ($gateway === 'Momo') {
-            if ($status === 0 || $status === '0') {
-                return true;
-            }
-        }
         if ($gateway === 'VNPay') {
             if ($status === '00') {
                 return true;
@@ -328,24 +347,6 @@ class TransactionService
     private function buildPaymentPayload($gateway, $bookingId, $transactionCode, $amount, $options = [])
     {
         $baseUrl = $this->getBaseUrl();
-
-        if ($gateway === 'Momo') {
-            $isPos = !empty($options['is_pos']);
-            $notifyUrl = getenv('MOMO_NOTIFY_URL') ?: ($baseUrl . '/index.php/api/transactions/momo/verify');
-            // POS QR flow should not redirect customer phone to localhost/front-end dev URL.
-            if ($isPos) {
-                $returnUrl = getenv('MOMO_POS_RETURN_URL') ?: 'https://momo.vn/';
-            } else {
-                $returnUrl = getenv('MOMO_RETURN_URL') ?: $baseUrl;
-            }
-            return [
-                'amount' => $amount,
-                'orderId' => $transactionCode,
-                'orderInfo' => 'Payment_for_booking_' . $bookingId,
-                'returnUrl' => $returnUrl,
-                'notifyUrl' => $notifyUrl,
-            ];
-        }
 
         if ($gateway === 'VNPay' || $gateway === 'Visa') {
             $frontendUrl = getenv('APP_URL') ?: $baseUrl;

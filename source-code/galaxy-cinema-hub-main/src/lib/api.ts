@@ -1,12 +1,15 @@
+import { resolveApiBase } from "./api-origin";
+
 // API Configuration
 // Default to the local PHP built-in server (used in this workspace).
 // You can override with VITE_API_URL in your environment (.env.local)
-export const API_BASE_URL =
-  import.meta.env.VITE_API_URL || "http://localhost:8000";
+export const API_BASE_URL = resolveApiBase(import.meta.env.VITE_API_URL);
 
 export const API_ENDPOINTS = {
   AI_RECOMMENDATIONS: `${API_BASE_URL}/api/ai/recommendations`,
   AI_CHAT: `${API_BASE_URL}/api/ai/chat`,
+  AI_CHAT_HISTORY: `${API_BASE_URL}/api/ai/chat/history`,
+  AI_CHAT_HISTORY_ITEM: (id: number) => `${API_BASE_URL}/api/ai/chat/history/${id}`,
   AI_SENTIMENT: `${API_BASE_URL}/api/ai/reviews/sentiment`,
   // Auth
   SEND_VERIFICATION: `${API_BASE_URL}/api/auth/send-verification`,
@@ -79,9 +82,7 @@ export const API_ENDPOINTS = {
   TRANSACTIONS: `${API_BASE_URL}/api/transactions`,
   USER_TRANSACTIONS: (userId: number) =>
     `${API_BASE_URL}/api/transactions/user/${userId}`,
-  MOMO_PAYMENT: `${API_BASE_URL}/api/transactions/momo`,
   VNPAY_PAYMENT: `${API_BASE_URL}/api/transactions/vnpay`,
-  MOMO_VERIFY: `${API_BASE_URL}/api/transactions/momo/verify`,
   VNPAY_VERIFY: `${API_BASE_URL}/api/transactions/vnpay/verify`,
 
   // Promotions & Vouchers
@@ -256,7 +257,10 @@ export const apiCall = async <T = unknown>(
 
       // Better error handling for 403
       if (response.status === 403) {
-        throw new Error("Không có quyền truy cập. Vui lòng đăng nhập lại.");
+        throw new Error(
+          (typeof data?.message === "string" && data.message) ||
+            "Không có quyền truy cập. Vui lòng đăng nhập lại.",
+        );
       }
       throw new Error(
         (typeof data?.message === "string" ? data.message : null) ||

@@ -2,6 +2,8 @@
 require_once __DIR__ . '/../models/Permission.php';
 require_once __DIR__ . '/../models/RolePermission.php';
 require_once __DIR__ . '/../models/Role.php';
+require_once __DIR__ . '/../models/AuditLog.php';
+require_once __DIR__ . '/RoleController.php';
 require_once __DIR__ . '/../middleware/AuthMiddleware.php';
 require_once __DIR__ . '/../core/Response.php';
 
@@ -14,12 +16,82 @@ class PermissionController
     private $permissionModel;
     private $rolePermissionModel;
     private $roleModel;
+    private $auditLogModel;
+    private $db;
 
     public function __construct()
     {
         $this->permissionModel = new Permission();
         $this->rolePermissionModel = new RolePermission();
         $this->roleModel = new Role();
+        $this->auditLogModel = new AuditLog();
+        $this->db = Database::getInstance()->getConnection();
+    }
+
+    /**
+     * Lấy thông tin người thực hiện hiện tại (id, email/role) để ghi nhật ký kiểm toán.
+     */
+    private function getActorInfo(): array
+    {
+        $actorId = (int)($_REQUEST['auth_user_id'] ?? 0);
+        $actorName = (string)($_REQUEST['auth_user_role'] ?? 'Admin');
+
+        if ($actorId > 0) {
+            $stmt = $this->db->prepare("SELECT email FROM users WHERE id = :id");
+            $stmt->execute([':id' => $actorId]);
+            $email = $stmt->fetchColumn();
+            if ($email) {
+                $actorName = $email;
+            }
+        }
+
+        return [$actorId, $actorName];
+    }
+
+    /**
+     * Lọc danh sách permission_ids theo thẩm quyền của base_role (khớp RoleController::getScopeRestrictions).
+     */
+    private function filterPermsByBaseRole(array $permIds, string $baseRole): array
+    {
+        if ($baseRole === 'admin' || empty($permIds)) {
+            return array_values(array_unique(array_map('intval', $permIds)));
+        }
+
+        $restrictions = RoleController::getScopeRestrictions($baseRole);
+        $disallowedModules = $restrictions['disallowed_modules'] ?? [];
+        $disallowedPrefixes = $restrictions['disallowed_prefixes'] ?? [];
+
+        $allPerms = $this->permissionModel->getAll();
+        $permMap = [];
+        foreach ($allPerms as $p) {
+            $permMap[(int)$p['id']] = $p;
+        }
+
+        $filtered = [];
+        foreach (array_unique(array_map('intval', $permIds)) as $pid) {
+            if (!isset($permMap[$pid])) {
+                continue;
+            }
+            $p = $permMap[$pid];
+
+            if (in_array($p['module'], $disallowedModules, true)) {
+                continue;
+            }
+
+            $isDisallowed = false;
+            foreach ($disallowedPrefixes as $prefix) {
+                if (strpos((string)$p['name'], (string)$prefix) === 0) {
+                    $isDisallowed = true;
+                    break;
+                }
+            }
+
+            if (!$isDisallowed) {
+                $filtered[] = $pid;
+            }
+        }
+
+        return $filtered;
     }
 
     // ============================================
@@ -281,22 +353,55 @@ class PermissionController
                 return Response::error('Không tìm thấy role', 404);
             }
 
-            $data = json_decode(file_get_contents('php://input'), true);
+            if ((int)($role['is_system'] ?? 0) === 1) {
+                return Response::error('Vai trò hệ thống mặc định là chỉ đọc và không thể chỉnh sửa quyền hạn.', 400);
+            }
+
+            $data = json_decode(file_get_contents('php://input'), true) ?: [];
 
             if (empty($data['permission_id'])) {
                 return Response::error('Thiếu permission_id', 400);
             }
 
-            $permission = $this->permissionModel->getById($data['permission_id']);
+            $permissionId = (int)$data['permission_id'];
+            $permission = $this->permissionModel->getById($permissionId);
             if (!$permission) {
                 return Response::error('Không tìm thấy permission', 404);
             }
 
-            $assigned = $this->rolePermissionModel->assignPermission($roleId, $data['permission_id']);
+            $baseRole = (string)($role['base_role'] ?? 'staff');
+            if (empty($this->filterPermsByBaseRole([$permissionId], $baseRole))) {
+                return Response::error('Quyền này vượt thẩm quyền của nhóm vai trò hiện tại.', 400);
+            }
+
+            $oldPermissions = $this->rolePermissionModel->getPermissionsByRole($roleId);
+            $oldPermNames = array_values(array_column($oldPermissions, 'name'));
+
+            $assigned = $this->rolePermissionModel->assignPermission($roleId, $permissionId);
 
             if (!$assigned) {
                 return Response::error('Gán permission thất bại', 500);
             }
+
+            $newPermissions = $this->rolePermissionModel->getPermissionsByRole($roleId);
+            $newPermNames = array_values(array_column($newPermissions, 'name'));
+            $reason = trim((string)($data['reason'] ?? ''));
+            if ($reason === '') {
+                $reason = "Gán quyền '{$permission['name']}' cho vai trò '{$role['name']}'";
+            }
+
+            list($actorId, $actorName) = $this->getActorInfo();
+            $this->auditLogModel->log(
+                $actorId,
+                $actorName,
+                'ROLE_PERMISSIONS_SYNC',
+                'ROLE',
+                (int)$roleId,
+                $role['display_name'] ?: $role['name'],
+                $reason,
+                ['permissions' => $oldPermNames, 'count' => count($oldPermNames)],
+                ['permissions' => $newPermNames, 'count' => count($newPermNames)]
+            );
 
             return Response::success([
                 'message' => "Đã gán permission '{$permission['display_name']}' cho role '{$role['name']}'",
@@ -324,16 +429,43 @@ class PermissionController
                 return Response::error('Không tìm thấy role', 404);
             }
 
+            if ((int)($role['is_system'] ?? 0) === 1) {
+                return Response::error('Vai trò hệ thống mặc định là chỉ đọc và không thể chỉnh sửa quyền hạn.', 400);
+            }
+
             $permission = $this->permissionModel->getById($permissionId);
             if (!$permission) {
                 return Response::error('Không tìm thấy permission', 404);
             }
+
+            $oldPermissions = $this->rolePermissionModel->getPermissionsByRole($roleId);
+            $oldPermNames = array_values(array_column($oldPermissions, 'name'));
 
             $revoked = $this->rolePermissionModel->revokePermission($roleId, $permissionId);
 
             if (!$revoked) {
                 return Response::error('Thu hồi permission thất bại', 500);
             }
+
+            $newPermissions = $this->rolePermissionModel->getPermissionsByRole($roleId);
+            $newPermNames = array_values(array_column($newPermissions, 'name'));
+            $reason = trim((string)($_GET['reason'] ?? ''));
+            if ($reason === '') {
+                $reason = "Thu hồi quyền '{$permission['name']}' từ vai trò '{$role['name']}'";
+            }
+
+            list($actorId, $actorName) = $this->getActorInfo();
+            $this->auditLogModel->log(
+                $actorId,
+                $actorName,
+                'ROLE_PERMISSIONS_SYNC',
+                'ROLE',
+                (int)$roleId,
+                $role['display_name'] ?: $role['name'],
+                $reason,
+                ['permissions' => $oldPermNames, 'count' => count($oldPermNames)],
+                ['permissions' => $newPermNames, 'count' => count($newPermNames)]
+            );
 
             return Response::success([
                 'message' => "Đã thu hồi permission '{$permission['display_name']}' từ role '{$role['name']}'"
@@ -359,26 +491,58 @@ class PermissionController
                 return Response::error('Không tìm thấy role', 404);
             }
 
-            $data = json_decode(file_get_contents('php://input'), true);
+            if ((int)($role['is_system'] ?? 0) === 1) {
+                return Response::error('Vai trò hệ thống mặc định là chỉ đọc và không thể chỉnh sửa quyền hạn.', 400);
+            }
+
+            $data = json_decode(file_get_contents('php://input'), true) ?: [];
 
             if (!isset($data['permission_ids']) || !is_array($data['permission_ids'])) {
                 return Response::error('Thiếu hoặc sai định dạng permission_ids (phải là array)', 400);
             }
 
+            $reason = trim((string)($data['reason'] ?? ''));
+            if ($reason === '') {
+                return Response::error('Vui lòng nhập lý do thay đổi quyền hạn để lưu vào nhật ký kiểm toán.', 400);
+            }
+
             // Validate all permission IDs exist
-            foreach ($data['permission_ids'] as $permissionId) {
+            $requestedPermIds = array_map('intval', $data['permission_ids']);
+            foreach ($requestedPermIds as $permissionId) {
                 if (!$this->permissionModel->getById($permissionId)) {
                     return Response::error("Permission ID $permissionId không tồn tại", 404);
                 }
             }
 
-            $synced = $this->rolePermissionModel->syncPermissions($roleId, $data['permission_ids']);
+            // Lọc bỏ các quyền nhạy cảm vượt thẩm quyền của base_role
+            $baseRole = (string)($role['base_role'] ?? 'staff');
+            $filteredPermIds = $this->filterPermsByBaseRole($requestedPermIds, $baseRole);
+
+            $oldPermissions = $this->rolePermissionModel->getPermissionsByRole($roleId);
+            $oldPermNames = array_values(array_column($oldPermissions, 'name'));
+
+            $synced = $this->rolePermissionModel->syncPermissions($roleId, $filteredPermIds);
 
             if (!$synced) {
                 return Response::error('Đồng bộ permissions thất bại', 500);
             }
 
             $permissions = $this->rolePermissionModel->getPermissionsByRole($roleId);
+            $newPermNames = array_values(array_column($permissions, 'name'));
+
+            // Ghi nhật ký kiểm toán (Append-only Audit Log)
+            list($actorId, $actorName) = $this->getActorInfo();
+            $this->auditLogModel->log(
+                $actorId,
+                $actorName,
+                'ROLE_PERMISSIONS_SYNC',
+                'ROLE',
+                (int)$roleId,
+                $role['display_name'] ?: $role['name'],
+                $reason,
+                ['permissions' => $oldPermNames, 'count' => count($oldPermNames)],
+                ['permissions' => $newPermNames, 'count' => count($newPermNames)]
+            );
 
             return Response::success([
                 'message' => 'Đồng bộ permissions thành công',

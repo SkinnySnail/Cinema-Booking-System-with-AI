@@ -1,6 +1,13 @@
 # Env files
 .env
+.env.all
+.env.local
+*.env.local
 backend/.env
+.env.bak.*
+
+# Local secrets
+backend/.jwt_secret
 
 # Dependencies
 /vendor/
@@ -33,3 +40,12 @@ Thumbs.db
 # Testing guides (generated/temporary docs)
 backend/POSTMAN_TESTING_GUIDE.md
 source-code/galaxy-cinema-hub-main/TESTING_QUICKSTART.md
+
+# Tokens dumped by local scripts
+backend/scripts/admin_token.txt
+
+# Runtime/debug artifacts (never commit)
+backend/debug_index_hit.txt
+backend/debug_route_log.json
+backend/*.log
+**/*.timestamp-*.mjs

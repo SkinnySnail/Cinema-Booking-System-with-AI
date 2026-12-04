@@ -9,7 +9,8 @@ services:
       MYSQL_DATABASE: ${MYSQL_DATABASE:-galaxy_cinema}
       TZ: ${TZ:-Asia/Ho_Chi_Minh}
     ports:
-      - "${DB_PORT:-3307}:3306"
+      # Host port only; DB_PORT is the backend's connection port (3306 inside Docker).
+      - "${CINEMA_DB_PORT:-3307}:3306"
     volumes:
       - mysql_data:/var/lib/mysql
       - ./backend/database/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
@@ -19,6 +20,25 @@ services:
     healthcheck:
       test: [ "CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-p${MYSQL_ROOT_PASSWORD:-123456}" ]
       interval: 10s
+      timeout: 5s
+      retries: 10
+
+  ai:
+    image: ${AI_IMAGE:-}
+    build:
+      context: ./ai-service
+      dockerfile: Dockerfile
+    container_name: galaxy_cinema_ai
+    restart: unless-stopped
+    env_file:
+      - ./.env
+    environment:
+      OMP_NUM_THREADS: "1"
+    expose:
+      - "8001"
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3)" ]
+      interval: 15s
       timeout: 5s
       retries: 10
 
@@ -32,7 +52,7 @@ services:
     container_name: galaxy_cinema_backend
     restart: unless-stopped
     env_file:
-      - ./backend/.env
+      - ./.env
     environment:
       PORT: 8080
       DB_HOST: db
@@ -40,12 +60,15 @@ services:
       DB_USERNAME: root
       DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-123456}
       DB_CHARSET: utf8mb4
-      # MySQL trong container nghe ở 3306. Port DB_PORT chỉ là mapping ra host.
+      # MySQL trong container nghe ở 3306. Cổng mở ra host là CINEMA_DB_PORT.
       DB_PORT: "3306"
+      AI_SERVICE_URL: http://ai:8001
     ports:
       - "${BACKEND_PORT:-8000}:8080"
     depends_on:
       db:
+        condition: service_healthy
+      ai:
         condition: service_healthy
     healthcheck:
       test: [ "CMD", "php", "-r", "exit(@file_get_contents('http://127.0.0.1:8080/api/health') ? 0 : 1);" ]

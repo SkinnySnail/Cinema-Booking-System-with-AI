@@ -74,10 +74,12 @@ export interface UpdatePermissionData {
 
 export interface AssignPermissionData {
   permission_id: number;
+  reason?: string;
 }
 
 export interface SyncPermissionsData {
   permission_ids: number[];
+  reason: string;
 }
 
 export interface CreateRoleData {

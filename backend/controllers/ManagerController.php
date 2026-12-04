@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/../service/ViewingPolicy.php';
 /**
  * ManagerController
  * Quản lý tất cả chức năng của Cinema Manager
@@ -461,10 +462,17 @@ class ManagerController extends BaseController
             $movieStmt->execute([':id' => $movieId]);
             $movie = $movieStmt->fetch(\PDO::FETCH_ASSOC);
             if (!$movie) Response::notFound('Phim không tồn tại');
-            if (strtoupper($movie['age_rating']) === 'C') Response::error('Phim phân loại C không được tạo suất chiếu', 400);
+            if (strtoupper((string)$movie['age_rating']) === 'C') Response::error('Phim phân loại C không được tạo suất chiếu', 400);
             if (strtotime($startTime) < time()) Response::error('Không thể tạo suất chiếu trong quá khứ', 400);
 
             $duration = (int)$movie['duration_minutes'];
+            $viewingPolicy = new ViewingPolicy($this->db);
+            $curfewLimit = $viewingPolicy->schedulingCurfewMinutes($movie['age_rating'] ?? '');
+            if ($curfewLimit !== null && ViewingPolicy::endMinutes($startTime, $duration) > $curfewLimit) {
+                $curfewText = sprintf('%02d:%02d', intdiv($curfewLimit, 60) % 24, $curfewLimit % 60);
+                Response::error("Phim phân loại K phải kết thúc trước giờ giới nghiêm ({$curfewText}) theo Luật Điện ảnh 2022", 400);
+            }
+
             $endTime  = date('Y-m-d H:i:s', strtotime($startTime) + ($duration + 15) * 60);
 
             // Conflict check
@@ -527,15 +535,29 @@ class ManagerController extends BaseController
             }
 
             if (!$hasSoldTickets) {
-                if (isset($input['start_time'])) {
-                    if (strtotime($input['start_time']) < time()) Response::error('Không thể cập nhật về thời gian trong quá khứ', 400);
+                if (isset($input['start_time']) || isset($input['movie_id'])) {
                     $hallId    = $input['cinema_hall_id'] ?? $showtime['cinema_hall_id'];
                     $movieId   = $input['movie_id'] ?? $showtime['movie_id'];
-                    $startTime = $input['start_time'];
-                    $mStmt     = $this->db->prepare("SELECT duration_minutes FROM movies WHERE id = :id");
+                    $startTime = $input['start_time'] ?? $showtime['start_time'];
+                    if (isset($input['start_time']) && strtotime($startTime) < time()) {
+                        Response::error('Không thể cập nhật về thời gian trong quá khứ', 400);
+                    }
+                    $mStmt     = $this->db->prepare("SELECT duration_minutes, age_rating FROM movies WHERE id = :id");
                     $mStmt->execute([':id' => $movieId]);
-                    $mRow     = $mStmt->fetch(\PDO::FETCH_ASSOC);
+                    $mRow      = $mStmt->fetch(\PDO::FETCH_ASSOC);
+                    if (!$mRow) Response::notFound('Phim không tồn tại');
+                    if (strtoupper((string)($mRow['age_rating'] ?? '')) === 'C') {
+                        Response::error('Phim phân loại C không được tạo suất chiếu', 400);
+                    }
+
                     $duration = (int)($mRow['duration_minutes'] ?? 90);
+                    $viewingPolicy = new ViewingPolicy($this->db);
+                    $curfewLimit = $viewingPolicy->schedulingCurfewMinutes($mRow['age_rating'] ?? '');
+                    if ($curfewLimit !== null && ViewingPolicy::endMinutes($startTime, $duration) > $curfewLimit) {
+                        $curfewText = sprintf('%02d:%02d', intdiv($curfewLimit, 60) % 24, $curfewLimit % 60);
+                        Response::error("Phim phân loại K phải kết thúc trước giờ giới nghiêm ({$curfewText}) theo Luật Điện ảnh 2022", 400);
+                    }
+
                     $endTime  = date('Y-m-d H:i:s', strtotime($startTime) + ($duration + 15) * 60);
 
                     $cStmt = $this->db->prepare("

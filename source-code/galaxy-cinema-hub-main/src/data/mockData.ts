@@ -307,7 +307,7 @@ export const mockBookings: Booking[] = [
     discount: 20000,
     finalAmount: 299000,
     promoCode: "SUMMER20",
-    paymentMethod: "momo",
+    paymentMethod: "atm",
     status: "success",
     createdAt: "2024-02-10T14:30:00Z",
   },
@@ -320,7 +320,7 @@ export const mockTransactions: Transaction[] = [
     customerId: "client-1",
     customerName: "Nguyễn Văn A",
     customerPhone: "0901234567",
-    paymentMethod: "momo",
+    paymentMethod: "atm",
     amount: 299000,
     status: "success",
     promoCode: "SUMMER20",
@@ -414,6 +414,7 @@ export const systemConfig: SystemConfig = {
   curfewTimeU16: "23:00", // Trẻ dưới 16 tuổi không xem phim kết thúc sau 23h
   minVietnameseQuota: 15, // Tối thiểu 15% suất chiếu phim Việt
   seatHoldDuration: 5, // Giữ ghế 5 phút
+  maxSeatsPerBooking: 8, // Tối đa 8 ghế / đơn
   defaultCleanupDuration: 15, // 15 phút dọn phòng
   loyaltyPointsRate: 10000, // 10.000đ = 1 điểm
   membershipTiers: {

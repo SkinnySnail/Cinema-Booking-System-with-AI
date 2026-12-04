@@ -519,7 +519,7 @@ INSERT INTO booking_concessions (booking_id, concession_id, quantity, price) VAL
 
 -- Transaction cho booking 1
 INSERT INTO transactions (booking_id, payment_method, amount, transaction_code, status) VALUES
-(@booking_id, 'Momo', 255000, CONCAT('MOMO-', DATE_FORMAT(NOW(), '%Y%m%d'), '-', @booking_id), 'Success');
+(@booking_id, 'VNPay', 255000, CONCAT('VNPAY-', DATE_FORMAT(NOW(), '%Y%m%d'), '-', @booking_id), 'Success');
 
 -- Loyalty history cho booking 1 (Earn points: 180000 / 10000 = 18 points)
 INSERT INTO loyalty_history (user_id, points_change, type, description, related_booking_id) VALUES
@@ -615,6 +615,8 @@ WHERE n.title IN ('Đặt vé thành công', 'Ưu đãi mới');
 INSERT INTO system_configs (config_key, config_value, description) VALUES
 ('min_vietnamese_quota', '15', 'Tỷ lệ phim Việt tối thiểu (%)'),
 ('seat_hold_duration', '300', 'Thời gian giữ ghế (giây) - 5 phút'),
+('max_seats_per_booking', '8', 'Số ghế tối đa trong một đơn đặt vé'),
+('ai_chat_history_retention_days', '30', 'Số ngày lưu lịch sử chat AI trước khi tự động xóa'),
 ('cleanup_duration', '15', 'Thời gian dọn phòng giữa 2 suất chiếu (phút)'),
 ('curfew_u13', '22:00:00', 'Giờ giới nghiêm cho dưới 13 tuổi'),
 ('curfew_u16', '23:00:00', 'Giờ giới nghiêm cho dưới 16 tuổi'),

@@ -2,6 +2,8 @@
 /**
  * Booking Model
  */
+require_once __DIR__ . '/../service/PusherService.php';
+
 class Booking {
     private $db;
 
@@ -135,6 +137,8 @@ class Booking {
             } catch (Exception $ex) {
                 error_log('Release seat_holds after booking: ' . $ex->getMessage());
             }
+
+            PusherService::triggerSeatsUpdated($showtimeId, 'booked');
 
             return [
                 'booking_id' => $bookingId,
@@ -571,6 +575,27 @@ class Booking {
         ]);
     }
 
+    /**
+     * Gửi email vé cho chủ đơn (tài khoản thành viên hoặc khách POS có email).
+     * Lỗi gửi mail không bao giờ làm hỏng luồng thanh toán.
+     * @return array{sent: bool, email: ?string}
+     */
+    public function sendTicketEmail($bookingId) {
+        try {
+            $details = $this->getDetails((int) $bookingId);
+            $email = $details['customer_email'] ?? null;
+            if (!$details || empty($email)) {
+                return ['sent' => false, 'email' => null];
+            }
+            require_once __DIR__ . '/../utils/EmailService.php';
+            $sent = (new EmailService())->sendTicketEmail($details);
+            return ['sent' => (bool) $sent, 'email' => $email];
+        } catch (Throwable $e) {
+            error_log('Ticket email error for booking #' . (int) $bookingId . ': ' . $e->getMessage());
+            return ['sent' => false, 'email' => null];
+        }
+    }
+
     public function confirm($id) {
         $this->db->beginTransaction();
         try {
@@ -637,6 +662,16 @@ class Booking {
             }
 
             $this->db->commit();
+
+            if (!empty($booking['user_id'])) {
+                // Thông báo "Thanh toán thành công" đã ghi trong transaction: báo realtime sau commit.
+                PusherService::triggerNotificationsUpdated((int) $booking['user_id']);
+            }
+
+            // Gửi vé điện tử qua email một lần, khi đơn chuyển từ Pending sang Paid.
+            if (($booking['status'] ?? '') === 'Pending') {
+                $this->sendTicketEmail((int) $id);
+            }
             return true;
         } catch (Exception $e) {
             $this->db->rollBack();
@@ -769,6 +804,7 @@ class Booking {
             }
 
             $this->db->commit();
+            PusherService::triggerSeatsUpdatedForBooking($this->db, $id, 'cancelled');
             return true;
         } catch (Exception $e) {
             $this->db->rollBack();
@@ -779,12 +815,21 @@ class Booking {
     public function refund($id) {
         $this->db->beginTransaction();
         try {
+            $statusStmt = $this->db->prepare("SELECT status FROM bookings WHERE id = :id FOR UPDATE");
+            $statusStmt->execute([':id' => $id]);
+            $currentStatus = (string)($statusStmt->fetchColumn() ?: '');
+
             $this->updateStatus($id, 'Refunded');
 
             $stmt = $this->db->prepare(
                 "UPDATE tickets SET status = 'REFUNDED' WHERE booking_id = :booking_id AND status IN ('HOLDING', 'SOLD')"
             );
             $stmt->execute([':booking_id' => $id]);
+
+            // Hoàn lại tồn kho bắp nước (tránh hoàn lặp nếu đơn đã ở trạng thái Cancelled/Refunded)
+            if (!in_array($currentStatus, ['Cancelled', 'Refunded'], true)) {
+                $this->restoreConcessions($id);
+            }
 
             // Mark transaction as Refunded
             $stmt2 = $this->db->prepare(
@@ -793,6 +838,7 @@ class Booking {
             $stmt2->execute([':booking_id' => $id]);
 
             $this->db->commit();
+            PusherService::triggerSeatsUpdatedForBooking($this->db, $id, 'refunded');
             return true;
         } catch (Exception $e) {
             $this->db->rollBack();
@@ -856,7 +902,7 @@ class Booking {
 
     public function applyVoucherDiscount($userVoucherId, $userId, $total) {
         $stmt = $this->db->prepare(
-            "SELECT uv.id, uv.status, p.code AS promo_code, p.discount_amount, p.discount_type, p.min_order_value, p.start_date, p.end_date
+            "SELECT uv.id, uv.status, p.code AS promo_code, p.discount_amount, p.discount_type, p.min_order_value, p.max_discount, p.start_date, p.end_date
              FROM user_vouchers uv
              JOIN promotions p ON uv.promotion_id = p.id
              WHERE uv.id = :id AND uv.user_id = :user_id"
@@ -916,11 +962,14 @@ class Booking {
         $discount = 0;
         if ($voucher['discount_type'] === 'PERCENT') {
             $discount = $total * ((float)$voucher['discount_amount'] / 100);
+            if (!empty($voucher['max_discount']) && (float)$voucher['max_discount'] > 0 && $discount > (float)$voucher['max_discount']) {
+                $discount = (float)$voucher['max_discount'];
+            }
         } else {
             $discount = (float)$voucher['discount_amount'];
         }
 
-        return min($discount, $total);
+        return round(min($discount, $total), 2);
     }
 
     private function getShowtime($showtimeId) {
@@ -1074,6 +1123,8 @@ class Booking {
             }
 
             $this->db->commit();
+
+            PusherService::triggerSeatsUpdatedForBooking($this->db, $bookingId, 'booking-updated');
 
             return [
                 'booking_id' => $bookingId,
@@ -1396,6 +1447,7 @@ class Booking {
 
                 $this->db->commit();
                 $count++;
+                PusherService::triggerSeatsUpdatedForBooking($this->db, $bookingId, 'expired');
             } catch (Exception $e) {
                 $this->db->rollBack();
                 error_log("expireStaleBookings error for booking #$bookingId: " . $e->getMessage());

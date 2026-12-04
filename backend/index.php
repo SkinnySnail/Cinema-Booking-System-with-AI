@@ -49,7 +49,6 @@ ini_set('log_errors', 1);     // Log errors instead
 
 // Start output buffering to catch any unexpected output
 ob_start();
-file_put_contents(__DIR__ . '/debug_index_hit.txt', date('Y-m-d H:i:s') . ' - ' . $_SERVER['REQUEST_URI'] . "\n", FILE_APPEND);
 
 // Load and apply CORS middleware
 require_once __DIR__ . '/middleware/CorsMiddleware.php';
@@ -58,9 +57,9 @@ CorsMiddleware::handle();
 // Set content type
 header('Content-Type: application/json; charset=UTF-8');
 
-// Load .env before configs
+// Load root .env before configs (falls back cleanly if env vars are injected by Docker)
 require_once __DIR__ . '/config/Env.php';
-Env::load(__DIR__ . '/.env');
+Env::load(dirname(__DIR__) . '/.env');
 
 // Autoloader
 require_once __DIR__ . '/config/Database.php';
@@ -100,6 +99,9 @@ $router->get('/api/health', function () {
 // ============================================
 $router->get('/api/ai/recommendations', 'AIController@recommendations');
 $router->post('/api/ai/chat', 'AIController@chat');
+$router->get('/api/ai/chat/history', 'AIController@chatHistory');
+$router->delete('/api/ai/chat/history', 'AIController@clearChatHistory');
+$router->delete('/api/ai/chat/history/:id', 'AIController@deleteChatHistoryItem');
 $router->post('/api/ai/reviews/sentiment', 'AIController@sentiments');
 
 $router->post('/api/halls', 'HallController@create'); // Admin
@@ -259,13 +261,11 @@ $router->get('/api/bookings/user/showtime/:userId/:showtimeId', 'BookingControll
 // ============================================
 $router->post('/api/transactions', 'TransactionController@create');
 $router->get('/api/transactions/booking/:bookingId', 'TransactionController@getByBooking');
-$router->post('/api/transactions/momo/verify', 'TransactionController@verifyMomo');
 $router->get('/api/transactions/vnpay/verify', 'TransactionController@verifyVNPay');
 $router->post('/api/transactions/vnpay/verify', 'TransactionController@verifyVNPay');
+$router->get('/api/transactions/vnpay/ipn', 'TransactionController@verifyVNPayIpn'); // VNPay gọi IPN bằng GET
 $router->post('/api/transactions/vnpay/ipn', 'TransactionController@verifyVNPayIpn');
-$router->get('/api/transactions/momo/verify', 'TransactionController@verifyMomo');
 $router->get('/api/transactions/user/:userId', 'TransactionController@getHistory');
-$router->post('/api/transactions/momo', 'TransactionController@createMoMoPayment');
 $router->post('/api/transactions/vnpay', 'TransactionController@createVNPayPayment');
 $router->post('/api/transactions/visa', 'TransactionController@createVisaPayment');
 $router->post('/api/transactions/cash', 'TransactionController@createCashPayment');

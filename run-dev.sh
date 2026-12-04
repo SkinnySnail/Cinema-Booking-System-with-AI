@@ -10,7 +10,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 PROJECT=galaxy-cinema-local
-COMPOSE="docker compose -p $PROJECT -f docker.yml -f docker-compose.ai.yml --profile ai"
+COMPOSE="docker compose -p $PROJECT -f docker.yml"
 
 # AI_SERVICE_KEY must be identical for the backend and the AI container.
 # Read it from .env; generate one only when it is missing or empty.
@@ -25,13 +25,6 @@ if [ -z "$KEY" ]; then
   echo "Generated a new AI_SERVICE_KEY."
 fi
 export AI_SERVICE_KEY="$KEY"
-
-# Giữ backend/.env luôn khớp với .env (backend đọc file này khi chạy ngoài Docker).
-if grep -q '^AI_SERVICE_KEY=' backend/.env 2>/dev/null; then
-  sed -i "s|^AI_SERVICE_KEY=.*|AI_SERVICE_KEY=$KEY|" backend/.env
-else
-  printf '\nAI_SERVICE_KEY=%s\n' "$KEY" >> backend/.env
-fi
 
 case "${1:-start}" in
   start)

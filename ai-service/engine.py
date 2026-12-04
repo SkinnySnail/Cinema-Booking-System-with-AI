@@ -216,13 +216,83 @@ class LanguageModels:
                 excluded = re.search(r"\b(?:khong|dung|tranh)(?:\s+\w+){0,4}\s+$", prefix)
                 (excluded_genre_ids if excluded else genre_ids).append(int(genre["id"]))
                 break
-        audience_match = re.search(r"\b(?:cap doi|hen ho|date night|di (?:xem phim )?voi (?:nguoi yeu|ban gai|ban trai))\b", normalized)
-        audience = "couple" if audience_match and not re.search(
-            r"\b(?:khong|chang)(?:\s+\w+){0,3}\s+$", normalized[:audience_match.start()]) else None
+        negation_prefix = r"\b(?:khong|chang)(?:\s+\w+){0,3}\s+$"
+        kids_match = re.search(
+            r"\b(?:tre em|tre nho|thieu nhi|nhi dong|em be|con nho|cho be|cho con|cho cac be|cho tui nho|danh cho be|di (?:xem phim )?voi con|kids?|children|child)\b",
+            normalized,
+        )
+        family_match = re.search(r"\b(?:gia dinh|ca nha|family)\b", normalized)
+        couple_match = re.search(
+            r"\b(?:cap doi|hen ho|date night|di (?:xem phim )?voi (?:nguoi yeu|ban gai|ban trai))\b",
+            normalized,
+        )
+        audience = None
+        if kids_match and not re.search(negation_prefix, normalized[:kids_match.start()]):
+            audience = "kids"
+        elif family_match and not re.search(negation_prefix, normalized[:family_match.start()]):
+            audience = "family"
+        elif couple_match and not re.search(negation_prefix, normalized[:couple_match.start()]):
+            audience = "couple"
+
+        allowed_age_ratings: list[str] = []
+        if audience in {"kids", "family"}:
+            allowed_age_ratings = ["P", "K"]
+        else:
+            under_age = re.search(r"\bduoi\s+(\d{1,2})\s+tuoi\b", normalized)
+            exact_age = re.search(r"(?<!duoi )(?<!tren )(?<!tu )\b(\d{1,2})\s+tuoi\b", normalized)
+            if under_age:
+                limit_age = int(under_age[1])
+                if limit_age <= 13:
+                    allowed_age_ratings = ["P", "K"]
+                    audience = "kids"
+                elif limit_age <= 16:
+                    allowed_age_ratings = ["P", "K", "T13"]
+                elif limit_age <= 18:
+                    allowed_age_ratings = ["P", "K", "T13", "T16"]
+            elif exact_age:
+                viewer_age = int(exact_age[1])
+                if viewer_age < 13:
+                    allowed_age_ratings = ["P", "K"]
+                    audience = "kids"
+                elif viewer_age < 16:
+                    allowed_age_ratings = ["P", "K", "T13"]
+                elif viewer_age < 18:
+                    allowed_age_ratings = ["P", "K", "T13", "T16"]
+            else:
+                explicit_rating = re.search(
+                    r"\b(?:phim|nhan|phan loai|hang)\s+(p|k|t13|t16|t18)\b|\b(t13|t16|t18)\b",
+                    normalized,
+                )
+                adult_request = re.search(
+                    r"(?<!\w)18\+(?!\w)|\b(?:tren|tu)\s+18(?:\s+tuoi)?\b|\bphim\s+(?:nguoi\s+lon|18\s*\+?)\b",
+                    normalized,
+                )
+                if explicit_rating and not re.search(negation_prefix, normalized[:explicit_rating.start()]):
+                    rating_code = (explicit_rating[1] or explicit_rating[2]).upper()
+                    allowed_age_ratings = [rating_code]
+                elif adult_request and not re.search(negation_prefix, normalized[:adult_request.start()]):
+                    allowed_age_ratings = ["T18"]
+
+        preferred_names_by_audience = {
+            "couple": {"tinh cam", "hai"},
+            "kids": {"hoat hinh", "hai"},
+            "family": {"hoat hinh", "hai", "tinh cam"},
+        }
+        excluded_names_by_audience = {
+            "kids": {"kinh di", "tinh cam", "tam ly", "hanh dong", "tai lieu", "giat gan", "hinh su", "toi pham", "chien tranh"},
+            "family": {"kinh di", "giat gan", "hinh su", "toi pham"},
+        }
+        audience_excluded_names = excluded_names_by_audience.get(audience, set())
+        audience_excluded_genre_ids = [
+            int(genre["id"]) for genre in genres or []
+            if audience_excluded_names and normalize(genre["name"]) in audience_excluded_names
+        ]
+        preferred_names = preferred_names_by_audience.get(audience, set())
         preferred_genre_ids = [int(genre["id"]) for genre in genres or []
-                               if audience == "couple" and normalize(genre["name"]) in {"tinh cam", "hai"}
-                               and int(genre["id"]) not in excluded_genre_ids]
-        recommend_requested = audience == "couple" or intent == "recommend" or bool(re.search(
+                               if preferred_names and normalize(genre["name"]) in preferred_names
+                               and int(genre["id"]) not in excluded_genre_ids
+                               and int(genre["id"]) not in audience_excluded_genre_ids]
+        recommend_requested = audience in {"couple", "kids", "family"} or bool(allowed_age_ratings) or intent == "recommend" or bool(re.search(
             r"\b(?:goi y|nen xem|nen chon|tu van phim|recommend)\b", normalized))
         schedule_requested = bool(re.search(r"\b(?:lich chieu|suat|luc may|may gio)\b", normalized))
         date_explicit = bool(match or tomorrow or after_tomorrow or relative_today or range_requested)
@@ -236,7 +306,9 @@ class LanguageModels:
                 "date_from": requested_date, "date_to": requested_end, "range_requested": range_requested,
                 "recommend_requested": recommend_requested, "genre_ids": genre_ids,
                 "excluded_genre_ids": excluded_genre_ids,
-                "audience": audience, "preferred_genre_ids": preferred_genre_ids,
+                "audience_excluded_genre_ids": audience_excluded_genre_ids,
+                "audience": audience, "allowed_age_ratings": allowed_age_ratings,
+                "preferred_genre_ids": preferred_genre_ids,
                 "reset_movie_context": reset_movie_context,
                 "movie_candidates": list(movie_candidates),
                 "cinema_candidates": [cinema["id"] for cinema in cinema_matches],
@@ -248,6 +320,94 @@ class LanguageModels:
                 "cinema_id": cinema_matches[0]["id"] if cinema_matches else None}
 
 
+def recommend_concessions(
+    concessions: list[dict],
+    concession_interactions: list[dict],
+    target_user_id: int,
+    limit: int = 3,
+) -> list[dict]:
+    """Item-based and user-based collaborative filtering for concessions with safe fallback."""
+    if not concessions:
+        return []
+
+    def scale(values: np.ndarray) -> np.ndarray:
+        return values / values.max() if values.size and values.max() > 0 else values
+
+    item_ids = {int(c["id"]): idx for idx, c in enumerate(concessions)}
+    n_items = len(concessions)
+    affinity = np.array([max(0.0, float(c.get("affinity", 0))) for c in concessions], dtype=float)
+    popularity = np.array([max(0.0, float(c.get("popularity", 0))) for c in concessions], dtype=float)
+
+    cf_scores = np.zeros(n_items, dtype=float)
+    users = list(dict.fromkeys(
+        int(e["user_id"]) for e in concession_interactions if int(e.get("concession_id", 0)) in item_ids
+    ))[:1000]
+    if target_user_id and target_user_id not in users and any(
+        int(e.get("user_id", 0)) == target_user_id and int(e.get("concession_id", 0)) in item_ids
+        for e in concession_interactions
+    ):
+        users = users[:999] + [target_user_id]
+
+    if target_user_id and target_user_id in users and len(users) >= 2 and n_items >= 2:
+        user_index = {u: idx for idx, u in enumerate(users)}
+        matrix = np.zeros((len(users), n_items), dtype=float)
+        for event in concession_interactions:
+            uid = int(event.get("user_id", 0))
+            cid = int(event.get("concession_id", 0))
+            if uid in user_index and cid in item_ids:
+                matrix[user_index[uid], item_ids[cid]] += max(0.0, float(event.get("weight", 1)))
+
+        t_idx = user_index[target_user_id]
+        target_vec = np.log1p(matrix[t_idx])
+        if target_vec.sum() > 0:
+            logged = np.log1p(matrix)
+
+            # Item-based collaborative filtering: cosine similarity across users.
+            item_sim = cosine_similarity(logged.T)
+            np.fill_diagonal(item_sim, 0.0)
+            item_sim = np.maximum(item_sim, 0.0)
+            item_num = target_vec @ item_sim
+            item_den = item_sim.sum(axis=0)
+            item_cf = np.divide(item_num, item_den, out=np.zeros(n_items, dtype=float), where=item_den > 0)
+
+            # User-based collaborative filtering: weighted preferences of similar buyers.
+            user_sim = cosine_similarity(logged[t_idx:t_idx + 1], logged)[0]
+            user_sim[t_idx] = 0.0
+            user_sim = np.maximum(user_sim, 0.0)
+            user_cf = (user_sim @ logged) / user_sim.sum() if user_sim.sum() > 0 else np.zeros(n_items, dtype=float)
+
+            cf_scores = 0.6 * scale(item_cf) + 0.4 * scale(user_cf)
+
+    has_cf = bool(cf_scores.max() > 0)
+    has_affinity = bool(affinity.max() > 0)
+    if has_cf:
+        scores = 0.55 * scale(cf_scores) + 0.30 * scale(affinity) + 0.15 * scale(popularity)
+    elif has_affinity:
+        scores = 0.75 * scale(affinity) + 0.25 * scale(popularity)
+    else:
+        scores = scale(popularity)
+
+    ranked = sorted(
+        range(n_items),
+        key=lambda i: (-float(scores[i]), -float(cf_scores[i]), -float(affinity[i]), -float(popularity[i]), int(concessions[i]["id"])),
+    )
+
+    items = []
+    for i in ranked[:limit]:
+        if cf_scores[i] > 0 and affinity[i] <= 0:
+            reason = "Khách hàng có gu tương tự thường chọn"
+        elif affinity[i] > 0:
+            reason = "Phù hợp lịch sử mua của bạn"
+        else:
+            reason = "Combo được yêu thích"
+        items.append({
+            "id": int(concessions[i]["id"]),
+            "score": round(float(np.clip(scores[i], 0.0, 1.0)), 5),
+            "reason": reason,
+        })
+    return items
+
+
 def recommend(payload: dict, tuning: dict | None = None, content=None) -> dict:
     tuning = tuning or {}
     weights = np.asarray(tuning.get("weights", [.55, .35, .10]), dtype=float)
@@ -257,8 +417,30 @@ def recommend(payload: dict, tuning: dict | None = None, content=None) -> dict:
     if not 1 <= svd_rank <= 64:
         raise ValueError("SVD rank must be in 1..64")
     movies, events = payload["movies"], payload["interactions"]
+    viewer_age = payload.get("viewer_age")
+    exclude_t18 = bool(payload.get("exclude_t18")) or (
+        viewer_age is not None and int(viewer_age) < 18
+    )
+    if movies:
+        keep_indices = []
+        for idx, movie in enumerate(movies):
+            rating = str(movie.get("age_rating") or "").strip().upper()
+            if rating == "C":
+                continue
+            if exclude_t18 and rating == "T18":
+                continue
+            keep_indices.append(idx)
+        if len(keep_indices) != len(movies):
+            movies = [movies[i] for i in keep_indices]
+            if content is not None:
+                content = content[keep_indices]
     if not movies:
-        return {"movies": [], "concessions": [], "mode": "cold_start", "model": "hybrid-tfidf-collaborative-svd"}
+        concessions = recommend_concessions(
+            payload.get("concessions") or [],
+            payload.get("concession_interactions") or [],
+            int(payload.get("user_id") or 0),
+        )
+        return {"movies": [], "concessions": concessions, "mode": "cold_start", "model": "hybrid-tfidf-collaborative-svd"}
     ids = {int(m["id"]): i for i, m in enumerate(movies)}
     if content is None:
         texts = [" ".join(str(m.get(k) or "") for k in ("title", "genres", "director", "cast", "description")) for m in movies]
@@ -312,8 +494,13 @@ def recommend(payload: dict, tuning: dict | None = None, content=None) -> dict:
                         "reason": "Phù hợp với các phim bạn quan tâm" if personalized else "Được nhiều khán giả lựa chọn"})
         if len(results) >= payload.get("limit", 6):
             break
-    concessions = sorted(payload.get("concessions", []), key=lambda c: (-float(c.get("affinity", 0)), -float(c.get("popularity", 0)), int(c["id"])))
-    return {"movies": results, "concessions": [{"id": int(c["id"]), "reason": "Phù hợp lịch sử mua của bạn" if float(c.get("affinity", 0)) else "Combo được yêu thích"} for c in concessions[:3]],
+    concessions = recommend_concessions(
+        payload.get("concessions", []),
+        payload.get("concession_interactions", []),
+        target,
+        limit=3,
+    )
+    return {"movies": results, "concessions": concessions,
             "mode": "hybrid" if personalized else "cold_start", "model": "hybrid-tfidf-collaborative-svd"}
 
 
