@@ -141,7 +141,7 @@ class BookingController extends BaseController {
 
                     // Kiểm tra trước (preview - không trừ)
                     foreach ($concessions as $item) {
-                        $cid = isset($item['concession_id']) ? (int)$item['concession_id'] : 0;
+                        $cid = isset($item['concession_id']) ? (int)$item['concession_id'] : (isset($item['id']) ? (int)$item['id'] : 0);
                         $qty = isset($item['quantity']) ? (int)$item['quantity'] : 0;
                         if ($cid <= 0 || $qty <= 0) continue;
 
@@ -156,7 +156,7 @@ class BookingController extends BaseController {
 
                     // Trừ tồn kho sau khi kiểm tra
                     foreach ($concessions as $item) {
-                        $cid = isset($item['concession_id']) ? (int)$item['concession_id'] : 0;
+                        $cid = isset($item['concession_id']) ? (int)$item['concession_id'] : (isset($item['id']) ? (int)$item['id'] : 0);
                         $qty = isset($item['quantity']) ? (int)$item['quantity'] : 0;
                         if ($cid <= 0 || $qty <= 0) continue;
                         $concessionModel->decreaseInventory($cinemaId, $cid, $qty);
