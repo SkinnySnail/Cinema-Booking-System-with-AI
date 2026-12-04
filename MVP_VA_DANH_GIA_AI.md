@@ -19,7 +19,7 @@ Một chuỗi rạp chiếu phim thực tế không chỉ dừng ở một trang
 ### 1.2. Kiến trúc & Quy mô kỹ thuật
 
 ```text
-[React 18 + TypeScript] ──(HTTP/JSON + JWT)──► [Backend PHP 8 MVC] ──(PDO ACID)──► [MySQL 8.0 (38 bảng)]
+[React 18 + TypeScript] ──(HTTP/JSON + JWT)──► [Backend PHP 8 MVC] ──(PDO ACID)──► [MySQL 8.0 (36 bảng)]
                                                        │
                                        (Internal HTTP + HMAC X-AI-Key)
                                                        ▼
@@ -28,8 +28,8 @@ Một chuỗi rạp chiếu phim thực tế không chỉ dừng ở một trang
                                        [Local Ollama: qwen3-embedding 0.6B / 4B]
 ```
 
-- **Cơ sở dữ liệu:** MySQL 8.0 với **38 bảng**, 43 khóa ngoại, hỗ trợ giao dịch ACID và cột JSON cho kiểm toán phân quyền.
-- **Backend:** PHP 8 MVC tự xây dựng (~27.000 dòng code, **199 API routes**, 25 Controller, 34 Model), tự kiểm soát Router, Middleware JWT, RBAC và cầu nối AI nội bộ (`backend/service/AIClient.php`).
+- **Cơ sở dữ liệu:** MySQL 8.0 với **36 bảng**, 44 khóa ngoại, hỗ trợ giao dịch ACID và cột JSON cho kiểm toán phân quyền.
+- **Backend:** PHP 8 MVC tự xây dựng (~27.000 dòng code, **201 API routes**, 25 Controller nghiệp vụ + `BaseController`, 32 Model), tự kiểm soát Router, Middleware JWT, RBAC và cầu nối AI nội bộ (`backend/service/AIClient.php`).
 - **Frontend:** React 18 + Vite + TypeScript (~60.000 dòng code), Tailwind CSS, shadcn/ui, React Query, Pusher (realtime), MapLibre (bản đồ rạp), ZXing (quét vé QR), Recharts (báo cáo).
 - **Tầng AI:** Dịch vụ Python (`ai-service/`) tách biệt hoàn toàn với pipeline huấn luyện offline (`local-ai-tuning/`).
 
@@ -43,9 +43,9 @@ Một chuỗi rạp chiếu phim thực tế không chỉ dừng ở một trang
 
 | Trụ cột MVP | Luồng chức năng cốt lõi | Cơ chế kỹ thuật đảm bảo tính khả dụng |
 |---|---|---|
-| **1. MVP Đặt vé & Thanh toán (Khách hàng)** | Tra cứu phim/rạp/lịch chiếu → Chọn ghế → Khóa ghế tạm 5–10 phút (`seat_holds`) → Chọn combo bắp nước & Voucher → Thanh toán (MoMo/VNPay/QR) → Sinh vé QR & tích điểm Loyalty. | `HoldSeatWorker.php` tự giải phóng ghế hết hạn; Transaction MySQL (`beginTransaction` / `rollBack`) chống tạo đơn lỗi hoặc bán trùng ghế; chặn suất muộn theo tuổi giới nghiêm (`<13` trước 22:00, `<16` trước 23:00). |
-| **2. MVP Vận hành tại rạp (Staff & Manager)** | Bán vé trực tiếp tại quầy (POS) không cần tài khoản; quét vé QR tại cổng chuyển trạng thái `SOLD → USED`; quản lý tồn kho bắp nước theo từng rạp; sinh lịch chiếu tự động có xem trước (`dry_run`). | Chống quét trùng vé QR; thuật toán *Weighted Round-Robin* tự cộng 15 phút dọn phòng và đảm bảo hạn ngạch phim Việt `≥ 15%`. |
-| **3. MVP Quản trị & Bảo mật (Admin)** | Xác thực JWT; phân quyền RBAC động 5 cấp (`Admin`, `Manager`, `Staff`, `Member`, `Guest`); cô lập dữ liệu Manager theo `cinema_staff`; thống kê doanh thu & tỷ lệ lấp đầy. | Gán quyền trực tiếp từ UI mà không sửa code; lưu vết thay đổi `old_value` / `new_value` vào bảng `permission_audit_logs`; Rate Limiting `100 req/60s`. |
+| **1. MVP Đặt vé & Thanh toán (Khách hàng)** | Tra cứu phim/rạp/lịch chiếu → Chọn ghế → Khóa ghế tạm 5–10 phút (`seat_holds`) → Chọn combo bắp nước & Voucher → Thanh toán (MoMo/VNPay/QR) → Sinh vé QR & tích điểm Loyalty. | `HoldSeatWorker.php` tự giải phóng ghế hết hạn; Transaction MySQL (`beginTransaction` / `rollBack`) chống tạo đơn lỗi hoặc bán trùng ghế; ẩn hoàn toàn phim `T18` với khách dưới 18 tuổi, chặn giờ giới nghiêm (`<13` trước 22:00, `<16` trước 23:00) và hoàn tồn kho bắp nước khi hủy/hoàn tiền. |
+| **2. MVP Vận hành tại rạp (Staff & Manager)** | Bán vé trực tiếp tại quầy (POS) không cần tài khoản; quét vé QR tại cổng chuyển trạng thái `SOLD → USED`; quản lý tồn kho bắp nước theo từng rạp; sinh lịch chiếu tự động có xem trước (`dry_run`). | Chống quét trùng vé QR; thuật toán *Weighted Round-Robin* tự cộng 15 phút dọn phòng, đảm bảo hạn ngạch phim Việt `≥ 15%` và chặn phim nhãn `K` kết thúc sau 22:00 ở cả lịch tự động lẫn tạo/sửa thủ công. |
+| **3. MVP Quản trị & Bảo mật (Admin)** | Xác thực JWT; phân quyền RBAC động 5 cấp (`Admin`, `Manager`, `Staff`, `Member`, `Guest`); cô lập dữ liệu Manager theo `cinema_staff`; thống kê doanh thu & tỷ lệ lấp đầy. | Gán quyền trực tiếp từ UI mà không sửa code; bắt buộc lý do (`reason`), lọc phạm vi `base_role`, bảo vệ vai trò hệ thống chỉ đọc và lưu vết `old_value` / `new_value` (`ROLE_PERMISSIONS_SYNC`) vào bảng `permission_audit_logs`; Rate Limiting `100 req/60s`. |
 | **4. MVP AI Hỗ trợ Nghiệp vụ** | (1) Chatbot tiếng Việt tra cứu suất chiếu thật, (2) Gợi ý phim & combo cá nhân hóa, (3) Phân tích cảm xúc bình luận cho quản lý, (4) Dự báo tỷ lệ lấp đầy hỗ trợ xếp lịch. | Chạy 100% cục bộ trên CPU; không lộ thông tin cá nhân (Zero PII); có **cơ chế Fallback đa tầng** để toàn bộ luồng đặt vé vẫn sống ngay cả khi tắt AI Service. |
 
 ### 2.2. Những gì nằm ngoài MVP hiện tại (Post-MVP / Hướng mở rộng)
