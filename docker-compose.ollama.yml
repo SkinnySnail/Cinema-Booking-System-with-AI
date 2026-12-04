@@ -1,6 +1,8 @@
 # Use together with docker.yml for local tuned AI models via Ollama.
 services:
   ai:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       AI_MODEL_DIR: /models
       AI_OLLAMA_URL: http://host.docker.internal:11434
