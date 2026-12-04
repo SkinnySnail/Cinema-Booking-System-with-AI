@@ -259,10 +259,19 @@ class LanguageModels:
                 elif viewer_age < 18:
                     allowed_age_ratings = ["P", "K", "T13", "T16"]
             else:
-                explicit_rating = re.search(r"\b(?:phim|nhan|phan loai|hang)\s+(p|k|t13|t16|t18)\b|\b(t13|t16|t18)\b", normalized)
+                explicit_rating = re.search(
+                    r"\b(?:phim|nhan|phan loai|hang)\s+(p|k|t13|t16|t18)\b|\b(t13|t16|t18)\b",
+                    normalized,
+                )
+                adult_request = re.search(
+                    r"(?<!\w)18\+(?!\w)|\b(?:tren|tu)\s+18(?:\s+tuoi)?\b|\bphim\s+(?:nguoi\s+lon|18\s*\+?)\b",
+                    normalized,
+                )
                 if explicit_rating and not re.search(negation_prefix, normalized[:explicit_rating.start()]):
                     rating_code = (explicit_rating[1] or explicit_rating[2]).upper()
                     allowed_age_ratings = [rating_code]
+                elif adult_request and not re.search(negation_prefix, normalized[:adult_request.start()]):
+                    allowed_age_ratings = ["T18"]
 
         preferred_names_by_audience = {
             "couple": {"tinh cam", "hai"},
@@ -408,8 +417,30 @@ def recommend(payload: dict, tuning: dict | None = None, content=None) -> dict:
     if not 1 <= svd_rank <= 64:
         raise ValueError("SVD rank must be in 1..64")
     movies, events = payload["movies"], payload["interactions"]
+    viewer_age = payload.get("viewer_age")
+    exclude_t18 = bool(payload.get("exclude_t18")) or (
+        viewer_age is not None and int(viewer_age) < 18
+    )
+    if movies:
+        keep_indices = []
+        for idx, movie in enumerate(movies):
+            rating = str(movie.get("age_rating") or "").strip().upper()
+            if rating == "C":
+                continue
+            if exclude_t18 and rating == "T18":
+                continue
+            keep_indices.append(idx)
+        if len(keep_indices) != len(movies):
+            movies = [movies[i] for i in keep_indices]
+            if content is not None:
+                content = content[keep_indices]
     if not movies:
-        return {"movies": [], "concessions": [], "mode": "cold_start", "model": "hybrid-tfidf-collaborative-svd"}
+        concessions = recommend_concessions(
+            payload.get("concessions") or [],
+            payload.get("concession_interactions") or [],
+            int(payload.get("user_id") or 0),
+        )
+        return {"movies": [], "concessions": concessions, "mode": "cold_start", "model": "hybrid-tfidf-collaborative-svd"}
     ids = {int(m["id"]): i for i, m in enumerate(movies)}
     if content is None:
         texts = [" ".join(str(m.get(k) or "") for k in ("title", "genres", "director", "cast", "description")) for m in movies]

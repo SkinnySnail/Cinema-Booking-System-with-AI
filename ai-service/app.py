@@ -49,6 +49,8 @@ class RecommendationRequest(Payload):
     user_id: int = 0
     movie_id: int = 0
     limit: int = Field(default=6, ge=1, le=12)
+    exclude_t18: bool = False
+    viewer_age: int | None = Field(default=None, ge=0, le=120)
 
 
 class ChatRequest(Payload):

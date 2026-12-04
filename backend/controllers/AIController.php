@@ -12,8 +12,13 @@ class AIController extends BaseController {
     private function viewer(): int {
         // Guest query/form fields must never impersonate an authenticated viewer.
         unset($_REQUEST['auth_user_id'], $_REQUEST['auth_user_role'], $_REQUEST['auth_user_role_id'], $_REQUEST['auth_role_id']);
-        $headers=getallheaders();
-        if (!empty($headers['Authorization'] ?? $headers['authorization'] ?? '')) AuthMiddleware::authenticate();
+        $headers = function_exists('getallheaders') ? (getallheaders() ?: []) : [];
+        $authHeader = $headers['Authorization']
+            ?? $headers['authorization']
+            ?? $_SERVER['HTTP_AUTHORIZATION']
+            ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION']
+            ?? '';
+        if (!empty($authHeader)) AuthMiddleware::authenticate();
         AuthMiddleware::requirePermission('movies.view');
         return (int)($_REQUEST['auth_user_id'] ?? 0);
     }
@@ -33,11 +38,23 @@ class AIController extends BaseController {
     }
     private function recommend(int $uid,int $seed=0,int $limit=6,?int $cinemaId=null,array $genreIds=[],array $excludedGenreIds=[],array $preferredGenreIds=[],array $allowedAgeRatings=[],bool $excludeT18=false): array {
         $snapshot=$this->data->snapshot($uid,$seed,$limit,$cinemaId);
+        $viewerAge = $this->data->profileAge($uid);
+        $snapshot['exclude_t18'] = $excludeT18;
+        $snapshot['viewer_age'] = $viewerAge;
         if ($excludeT18) {
             $snapshot['movies']=array_values(array_filter(
                 $snapshot['movies'],
                 fn($m)=>!ViewingPolicy::isT18Rating($m['age_rating'] ?? '')
             ));
+            $allowedIds = array_fill_keys(array_map(fn($m) => (int)$m['id'], $snapshot['movies']), true);
+            $snapshot['interactions'] = array_values(array_filter(
+                $snapshot['interactions'],
+                fn($e) => isset($allowedIds[(int)($e['movie_id'] ?? 0)])
+            ));
+            if ($seed > 0 && !isset($allowedIds[$seed])) {
+                $seed = 0;
+                $snapshot['movie_id'] = 0;
+            }
         }
         if ($allowedAgeRatings) {
             foreach ($snapshot['movies'] as &$movie) {
@@ -81,6 +98,7 @@ class AIController extends BaseController {
         foreach ($result['movies'] ?? [] as $rank) {
             $movie=$catalog[(int)$rank['id']] ?? null;
             if (!$movie || !$movie['bookable']) continue;
+            if ($excludeT18 && ViewingPolicy::isT18Rating($movie['age_rating'] ?? '')) continue;
             $items[]=array_intersect_key($movie,array_flip(['id','title','poster_url','genres','age_rating','duration_minutes','description']))
                 + ['reason'=>$rank['reason'] ?? 'Gợi ý cho bạn','score'=>$rank['score'] ?? null];
         }
@@ -237,9 +255,19 @@ class AIController extends BaseController {
         $hideT18=ViewingPolicy::shouldHideT18ForViewer($this->db);
         $message=is_string($input['message'] ?? null) ? trim($input['message']) : '';
         if (!preg_match('/^.{1,1000}$/us', $message)) Response::validationError(['message'=>'Nhập câu hỏi từ 1 đến 1000 ký tự.']);
-        $movies=$this->data->movies();
+        $allMovies=$this->data->movies();
+        $t18Movies=[];
         if ($hideT18) {
-            $movies=array_values(array_filter($movies,fn($m)=>!ViewingPolicy::isT18Rating($m['age_rating'] ?? '')));
+            $movies=[];
+            foreach ($allMovies as $m) {
+                if (ViewingPolicy::isT18Rating($m['age_rating'] ?? '')) {
+                    $t18Movies[]=$m;
+                } else {
+                    $movies[]=$m;
+                }
+            }
+        } else {
+            $movies=$allMovies;
         }
         $cinemas=$this->data->cinemas(); $genres=$this->data->genres();
         $chatSettings=ChatSchedulePolicy::settings((new SystemConfig())->getAll());
@@ -271,6 +299,23 @@ class AIController extends BaseController {
             array_map(fn($r)=>strtoupper(trim((string)$r)), is_array($parsed['allowed_age_ratings'] ?? null) ? $parsed['allowed_age_ratings'] : [])
         )));
         $requestedOnlyT18=$hideT18 && $rawAllowedRatings && count(array_diff($rawAllowedRatings, ['T18'])) === 0;
+        if ($hideT18 && !$requestedOnlyT18 && !$movieId && $t18Movies) {
+            $normalizedMsg = mb_strtolower($message, 'UTF-8');
+            $normalizedMsg = preg_replace('/\s+/u', ' ', trim($normalizedMsg));
+            foreach ($t18Movies as $t18Movie) {
+                $t18Title = mb_strtolower(trim((string)($t18Movie['title'] ?? '')), 'UTF-8');
+                if ($t18Title === '') continue;
+                $searchableMsg = $normalizedMsg;
+                if ($t18Title === 'mai') {
+                    // Tránh nhầm từ chỉ thời gian "ngày mai", "tối mai", "sáng mai"... với tên phim "MAI"
+                    $searchableMsg = preg_replace('/\b(?:sáng|trưa|chiều|tối|đêm|ngày)\s+(?:ngày\s+)?mai\b/u', ' ', $searchableMsg);
+                }
+                if (preg_match('/(?<!\p{L})' . preg_quote($t18Title, '/') . '(?!\p{L})/u', $searchableMsg)) {
+                    $requestedOnlyT18 = true;
+                    break;
+                }
+            }
+        }
         $allowedAgeRatings=array_values(array_filter(
             $rawAllowedRatings,
             fn($r)=>in_array($r,$validRatings,true)

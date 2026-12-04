@@ -137,6 +137,19 @@ class ShowtimeController
             }
         }
 
+        // Ràng buộc pháp lý: phim K (dành cho khán giả dưới 13 tuổi) phải kết thúc trước giờ giới nghiêm dưới 13 tuổi (mặc định 22:00)
+        $viewingPolicy = new ViewingPolicy(Database::getInstance()->getConnection());
+        $curfewLimit = $viewingPolicy->schedulingCurfewMinutes($ageRating);
+        if ($curfewLimit !== null) {
+            $durationMinutes = (int) ($movie['duration'] ?? $movie['duration_minutes'] ?? 0);
+            $endMinutes = ViewingPolicy::endMinutes($startTime, $durationMinutes);
+            if ($endMinutes > $curfewLimit) {
+                $curfewText = sprintf('%02d:%02d', intdiv($curfewLimit, 60) % 24, $curfewLimit % 60);
+                $errorMessage = "Phim phân loại K phải kết thúc trước giờ giới nghiêm ({$curfewText}) theo Luật Điện ảnh 2022";
+                return false;
+            }
+        }
+
         return true;
     }
 

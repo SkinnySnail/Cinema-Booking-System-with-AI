@@ -815,12 +815,21 @@ class Booking {
     public function refund($id) {
         $this->db->beginTransaction();
         try {
+            $statusStmt = $this->db->prepare("SELECT status FROM bookings WHERE id = :id FOR UPDATE");
+            $statusStmt->execute([':id' => $id]);
+            $currentStatus = (string)($statusStmt->fetchColumn() ?: '');
+
             $this->updateStatus($id, 'Refunded');
 
             $stmt = $this->db->prepare(
                 "UPDATE tickets SET status = 'REFUNDED' WHERE booking_id = :booking_id AND status IN ('HOLDING', 'SOLD')"
             );
             $stmt->execute([':booking_id' => $id]);
+
+            // Hoàn lại tồn kho bắp nước (tránh hoàn lặp nếu đơn đã ở trạng thái Cancelled/Refunded)
+            if (!in_array($currentStatus, ['Cancelled', 'Refunded'], true)) {
+                $this->restoreConcessions($id);
+            }
 
             // Mark transaction as Refunded
             $stmt2 = $this->db->prepare(

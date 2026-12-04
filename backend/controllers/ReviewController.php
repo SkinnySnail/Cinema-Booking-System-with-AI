@@ -211,6 +211,13 @@ class ReviewController {
             if (!$movie) {
                 return Response::error('Không tìm thấy phim', 404);
             }
+
+            if (
+                ViewingPolicy::isT18Rating($movie['age_rating'] ?? '')
+                && ViewingPolicy::shouldHideT18ForViewer(Database::getInstance()->getConnection(), $user)
+            ) {
+                return Response::error(ViewingPolicy::T18_RESTRICTED_MESSAGE, 403);
+            }
             
             // Create review
             $data = [

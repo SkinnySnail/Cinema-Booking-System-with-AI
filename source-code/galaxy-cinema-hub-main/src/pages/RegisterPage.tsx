@@ -689,8 +689,10 @@ const RegisterPage: React.FC = () => {
                     về mọi hoạt động diễn ra dưới tài khoản của mình.
                   </li>
                   <li>
-                    Bạn phải từ 13 tuổi trở lên để đăng ký tài khoản. Đối với người dưới
-                    18 tuổi, cần có sự đồng ý của phụ huynh hoặc người giám hộ.
+                    Ngày sinh của bạn được sử dụng để áp dụng phân loại độ tuổi phim
+                    (P/K/T13/T16/T18) và khung giờ giới nghiêm theo Luật Điện ảnh 2022.
+                    Tài khoản dưới 18 tuổi sẽ không hiển thị phim phân loại T18 và cần
+                    có sự đồng ý của phụ huynh hoặc người giám hộ khi sử dụng dịch vụ.
                   </li>
                   <li>
                     Nghiêm cấm việc sử dụng tài khoản cho mục đích bất hợp pháp hoặc vi

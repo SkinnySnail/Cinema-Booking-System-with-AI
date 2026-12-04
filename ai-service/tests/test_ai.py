@@ -344,3 +344,76 @@ def test_unconfigured_service_fails_closed(monkeypatch):
     monkeypatch.delenv("AI_SERVICE_KEY", raising=False)
     with TestClient(app) as client:
         assert client.post("/sentiment", json={"reviews": []}).status_code == 503
+
+
+def test_recommend_excludes_t18_for_underage_or_flag():
+    movies = [
+        {"id": 1, "title": "Mai", "genres": "Tình Cảm", "age_rating": "T18", "popularity": 999, "bookable": True},
+        {"id": 2, "title": "Doraemon", "genres": "Hoạt Hình", "age_rating": "P", "popularity": 10, "bookable": True},
+        {"id": 3, "title": "Bố Già", "genres": "Gia Đình", "age_rating": "T13", "popularity": 20, "bookable": True},
+        {"id": 4, "title": "Cấm Chiếu", "genres": "Tâm Lý", "age_rating": "C", "popularity": 500, "bookable": True},
+    ]
+    interactions = [
+        {"user_id": 10, "movie_id": 1, "weight": 5},
+        {"user_id": 10, "movie_id": 2, "weight": 1},
+    ]
+    # Flag exclude_t18 hides T18 and C even when T18 has highest popularity and is the seed
+    res_flag = recommend({"movies": movies, "interactions": interactions, "user_id": 10, "movie_id": 1, "exclude_t18": True})
+    assert {m["id"] for m in res_flag["movies"]} == {2, 3}
+
+    # viewer_age < 18 also hides T18 even when exclude_t18 is omitted, including with precomputed content vectors
+    content_vectors = np.eye(len(movies), dtype=float)
+    res_under18 = recommend({"movies": movies, "interactions": interactions, "user_id": 10, "viewer_age": 16}, content=content_vectors)
+    assert {m["id"] for m in res_under18["movies"]} == {2, 3}
+
+    # Adult viewer (>= 18) can still receive T18 recommendations (never C)
+    res_adult = recommend({"movies": movies, "interactions": interactions, "user_id": 10, "viewer_age": 18})
+    assert 1 in {m["id"] for m in res_adult["movies"]}
+    assert 4 not in {m["id"] for m in res_adult["movies"]}
+
+
+def test_recommend_endpoint_enforces_exclude_t18_and_viewer_age(monkeypatch):
+    monkeypatch.setenv("AI_SERVICE_KEY", "test-key")
+    payload = {
+        "movies": [
+            {"id": 1, "title": "Phim T18", "genres": "Hành Động", "age_rating": "T18", "popularity": 100, "bookable": True},
+            {"id": 2, "title": "Phim P", "genres": "Hoạt Hình", "age_rating": "P", "popularity": 5, "bookable": True},
+        ],
+        "interactions": [],
+        "user_id": 7,
+        "viewer_age": 15,
+        "exclude_t18": True,
+        "limit": 6,
+    }
+    with TestClient(app) as client:
+        res = client.post("/recommendations", headers={"X-AI-Key": "test-key"}, json=payload)
+        assert res.status_code == 200
+        ids = [m["id"] for m in res.json()["movies"]]
+        assert ids == [2]
+
+
+def test_chat_detects_adult_18_plus_phrases_as_t18(language):
+    for phrase in [
+        "Gợi ý phim 18+",
+        "Có phim nào cho người trên 18 tuổi không?",
+        "Phim người lớn tối nay",
+    ]:
+        parsed = language.understand(phrase, [], [], "2026-11-10", [])
+        assert parsed["allowed_age_ratings"] == ["T18"], f"Failed for: {phrase}"
+
+    negated = language.understand("Không phải phim người lớn, gợi ý phim hài", [], [], "2026-11-10", [{"id": 2, "name": "Hài"}])
+    assert negated["allowed_age_ratings"] == []
+    assert negated["genre_ids"] == [2]
+
+
+def test_recommend_returns_concessions_when_only_t18_movies_exist():
+    res = recommend({
+        "movies": [{"id": 1, "title": "Only T18", "genres": "Kinh Dị", "age_rating": "T18", "popularity": 50, "bookable": True}],
+        "interactions": [],
+        "concessions": [{"id": 9, "name": "Combo Bắp Nước", "popularity": 10, "affinity": 0}],
+        "concession_interactions": [],
+        "user_id": 5,
+        "exclude_t18": True,
+    })
+    assert res["movies"] == []
+    assert [c["id"] for c in res["concessions"]] == [9]

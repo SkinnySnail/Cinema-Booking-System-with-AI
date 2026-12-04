@@ -586,22 +586,29 @@ export default function AdminRolePermissions() {
 
     try {
       setSavingPerms(true);
-      await permissionsService.syncPermissions(currentRole.id, {
+      const syncRes = await permissionsService.syncPermissions(currentRole.id, {
         permission_ids: Array.from(selectedPermissionIds),
+        reason: savePermsReason.trim(),
       });
+
+      const syncedIds = syncRes?.data?.permissions
+        ? new Set<number>(syncRes.data.permissions.map((p) => p.id))
+        : new Set<number>(selectedPermissionIds);
 
       toast({
         title: "Lưu thành công",
-        description: `Đã cập nhật ma trận quyền cho vai trò '${currentRole.display_name}'.`,
+        description: `Đã cập nhật ma trận quyền cho vai trò '${currentRole.display_name}' và ghi nhật ký kiểm toán.`,
       });
 
       setSavePermsDialogOpen(false);
       setSavePermsReason("");
-      setOriginalPermissionIds(new Set(selectedPermissionIds));
+      setSelectedPermissionIds(syncedIds);
+      setOriginalPermissionIds(new Set(syncedIds));
 
-      // Refresh roles to update counts
+      // Refresh roles to update counts (giữ bộ lọc ẩn role guest/id=1)
       const rolesRes = await permissionsService.getAllRoles();
-      setRoles(rolesRes.data.roles || []);
+      const rawRoles = rolesRes.data.roles || [];
+      setRoles(rawRoles.filter((r: Role) => r.id !== 1 && r.base_role !== "guest"));
     } catch (err: unknown) {
       toast({
         title: "Lỗi cập nhật quyền",

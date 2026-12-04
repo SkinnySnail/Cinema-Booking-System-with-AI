@@ -64,10 +64,14 @@ class ViewingPolicy {
             $roleName = strtolower(trim((string)($_REQUEST['auth_user_role'] ?? '')));
         }
 
-        if ($userId <= 0 && function_exists('getallheaders') && class_exists('JWT') && class_exists('Config')) {
+        if ($userId <= 0 && class_exists('JWT') && class_exists('Config')) {
             try {
-                $headers = getallheaders();
-                $authHeader = $headers['Authorization'] ?? $headers['authorization'] ?? '';
+                $headers = function_exists('getallheaders') ? (getallheaders() ?: []) : [];
+                $authHeader = $headers['Authorization']
+                    ?? $headers['authorization']
+                    ?? $_SERVER['HTTP_AUTHORIZATION']
+                    ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION']
+                    ?? '';
                 if (!empty($authHeader) && preg_match('/Bearer\s+(.*)$/i', $authHeader, $matches)) {
                     $decoded = JWT::decode($matches[1], Config::$jwt_secret);
                     $userId = is_array($decoded) ? (int)($decoded['user_id'] ?? 0) : (int)($decoded->user_id ?? 0);
